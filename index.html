@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Müllwürfel</title>
+<meta name="theme-color" content="#2e7d32">
+<style>
+  :root { --gruen:#2e7d32; --grau:#666; --rand:#ddd; --hinter:#f6f7f6; --fehler:#c62828; }
+  * { box-sizing: border-box; }
+  body { margin:0; font: 16px/1.4 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif; background:var(--hinter); color:#222; }
+  header { background:var(--gruen); color:#fff; padding:14px 16px calc(14px) 16px; padding-top:max(14px, env(safe-area-inset-top)); }
+  header h1 { margin:0; font-size:20px; }
+  main { max-width:640px; margin:0 auto; padding:12px; padding-bottom:40px; }
+  section { background:#fff; border:1px solid var(--rand); border-radius:12px; padding:14px; margin-bottom:12px; }
+  h2 { font-size:17px; margin:0 0 10px; }
+  .klein { font-size:13px; color:var(--grau); }
+  button { font:inherit; border:0; border-radius:20px; padding:9px 16px; background:var(--gruen); color:#fff; cursor:pointer; }
+  button.zweit { background:#e8f0e8; color:var(--gruen); }
+  button.gefahr { background:#fbe9e9; color:var(--fehler); }
+  button:disabled { opacity:.5; }
+  .zeile { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:8px 0; }
+  .karte { border:1px solid var(--rand); border-radius:10px; padding:10px; margin:8px 0; }
+  .karte .titel { font-weight:600; display:flex; align-items:center; gap:8px; }
+  .punkt { width:14px; height:14px; border-radius:50%; display:inline-block; border:1px solid #0003; }
+  .fehler { color:var(--fehler); }
+  .ok { color:var(--gruen); }
+  label { display:block; margin:6px 0; }
+  input[type=text], input[type=url], input[type=time] { font:inherit; padding:6px 8px; border:1px solid var(--rand); border-radius:8px; }
+  input[type=text], input[type=url] { width:100%; }
+  table { border-collapse:collapse; width:100%; font-size:14px; }
+  td { padding:4px 6px; border-bottom:1px solid #eee; vertical-align:top; }
+  details summary { cursor:pointer; font-weight:600; }
+  #meldung { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:#323232; color:#fff; padding:10px 16px; border-radius:8px; max-width:90%; display:none; z-index:9; }
+  .warn { background:#fff8e1; border:1px solid #ffe082; border-radius:10px; padding:10px; }
+  dialog { border:0; border-radius:12px; max-width:420px; width:92%; }
+</style>
+</head>
+<body>
+<header><h1>Müllwürfel</h1></header>
+<main>
+  <section id="keinBt" class="warn" hidden>
+    <b>Dieser Browser kann kein Bluetooth.</b><br>
+    iPhone/iPad: diese Seite in der kostenlosen App <b>„Bluefy – Web BLE Browser“</b> öffnen.
+    Android und PC: Chrome oder Edge verwenden.
+  </section>
+
+  <section>
+    <h2>Abfuhrtermine</h2>
+    <div id="termineInfo" class="klein">Noch keine Termine geladen.</div>
+    <div class="zeile">
+      <button onclick="document.getElementById('icsDatei').click()">Kalenderdatei (.ics) laden</button>
+      <input id="icsDatei" type="file" accept=".ics,text/calendar" hidden>
+    </div>
+    <details>
+      <summary class="klein">Oder Adresse des Abfallkalenders</summary>
+      <div class="zeile"><input id="icsUrl" type="url" placeholder="https://…/abfuhrkalender.ics"></div>
+      <div class="zeile"><button class="zweit" id="urlLaden">Von Adresse laden</button></div>
+      <div class="klein">Viele Entsorger erlauben das Laden von fremden Seiten nicht. Dann die .ics-Datei auf der Seite des Entsorgers herunterladen und oben auswählen.</div>
+    </details>
+    <details style="margin-top:8px">
+      <summary class="klein">Erkannte Termine anzeigen</summary>
+      <div id="termineListe" class="klein"></div>
+    </details>
+  </section>
+
+  <section>
+    <h2>Würfel</h2>
+    <div id="wuerfelListe"></div>
+    <div class="zeile"><button id="hinzu">Würfel hinzufügen</button></div>
+    <div class="klein">Zum Hinzufügen den Deckel des Würfels 3 Sekunden drücken (weißes Aufleuchten), dann den Würfel in der Liste wählen.</div>
+  </section>
+
+  <section>
+    <details>
+      <summary>Einstellungen</summary>
+      <div id="einstellungen"></div>
+    </details>
+  </section>
+
+  <p class="klein">Die Daten bleiben nur in diesem Browser auf diesem Gerät gespeichert.</p>
+</main>
+
+<dialog id="tonnenDialog">
+  <h2 id="tonnenTitel">Welche Tonne(n) zeigt der Würfel?</h2>
+  <div id="tonnenWahl"></div>
+  <div class="klein">Mehrere Tonnen: Multiwürfel, die Farben leuchten am selben Tag zeitversetzt.</div>
+  <div class="zeile" style="justify-content:flex-end">
+    <button class="zweit" value="abbruch" id="tonnenAbbruch">Abbrechen</button>
+    <button id="tonnenOk">Weiter</button>
+  </div>
+</dialog>
+
+<div id="meldung"></div>
+
+<script>
+'use strict';
+// ---------- Protokoll (siehe firmware/README.md, gleich wie die Android-App) ----------
+const uuid = n => `6d75000${n.toString(16)}-6c77-4575-7266-656c00000000`;
+const UUID = { dienst: uuid(0), zeit: uuid(1), konfig: uuid(2), termine: uuid(3), status: uuid(4), befehl: uuid(5) };
+const TERMINE_MAX = 128;
+const FLAG = { zeitFehlt: 1, laufenAus: 2, batterie: 4 };
+const TYPEN = [
+  { key: 'papier', name: 'Papier', farbe: '#0000ff', woerter: ['papier', 'altpapier', 'blaue tonne', 'ppk'] },
+  { key: 'rest', name: 'Restmüll', farbe: '#ffffff', woerter: ['rest', 'restmüll', 'restabfall', 'graue tonne'] },
+  { key: 'gelb', name: 'Gelbe Tonne', farbe: '#ffb400', woerter: ['gelb', 'gelber sack', 'wertstoff', 'lvp'] },
+  { key: 'bio', name: 'Biotonne', farbe: '#ff5000', woerter: ['bio', 'biomüll', 'braune tonne', 'grünabfall'] },
+];
+const BASIS_2020 = Date.UTC(2020, 0, 1) / 86400000;
+const tagNummer = (j, m, t) => Date.UTC(j, m - 1, t) / 86400000 - BASIS_2020;
+const datumAusTag = n => new Date((n + BASIS_2020) * 86400000);
+const heuteTag = () => { const d = new Date(); return tagNummer(d.getFullYear(), d.getMonth() + 1, d.getDate()); };
+const datumText = n => datumAusTag(n).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'UTC' });
+
+function crc16(bytes) {
+  let crc = 0xFFFF;
+  for (const b of bytes) {
+    crc ^= b << 8;
+    for (let i = 0; i < 8; i++) crc = ((crc & 0x8000) ? ((crc << 1) ^ 0x1021) : (crc << 1)) & 0xFFFF;
+  }
+  return crc;
+}
+
+function zeitBytes() {
+  const d = new DataView(new ArrayBuffer(4));
+  d.setUint32(0, Math.floor(Date.now() / 1000), true);
+  return new Uint8Array(d.buffer);
+}
+
+function hexRgb(h) { return [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16)); }
+
+function konfigBytes(maske) {
+  const e = daten.einst, d = new DataView(new ArrayBuffer(22));
+  d.setUint8(0, maske);
+  TYPEN.forEach((t, i) => hexRgb(e.farben[t.key]).forEach((v, k) => d.setUint8(1 + 3 * i + k, v)));
+  d.setUint8(13, e.helligkeit);
+  [e.vorankBeginn, e.vorankEnde, e.abholBeginn, e.abholEnde].forEach((v, i) => d.setUint16(14 + 2 * i, v, true));
+  return new Uint8Array(d.buffer);
+}
+
+// Terminliste (Tag -> Typen-Bitmaske) in BEGINN, DATEN..., ENDE; nutzlast = MTU - 3
+function termineBloecke(termine, nutzlast) {
+  const tage = Object.keys(termine).map(Number).filter(t => termine[t]).sort((a, b) => a - b).slice(0, TERMINE_MAX);
+  const roh = new Uint8Array(tage.length * 3);
+  tage.forEach((t, i) => { roh[3 * i] = t & 0xFF; roh[3 * i + 1] = t >> 8; roh[3 * i + 2] = termine[t]; });
+  const crc = crc16(roh);
+  const bloecke = [new Uint8Array([0x01, tage.length & 0xFF, tage.length >> 8, crc & 0xFF, crc >> 8])];
+  const proBlock = Math.max(1, Math.floor((nutzlast - 3) / 3));
+  for (let s = 0; s < tage.length; s += proBlock) {
+    const e = Math.min(s + proBlock, tage.length);
+    const b = new Uint8Array(3 + 3 * (e - s));
+    b.set([0x02, s & 0xFF, s >> 8]);
+    b.set(roh.subarray(3 * s, 3 * e), 3);
+    bloecke.push(b);
+  }
+  bloecke.push(new Uint8Array([0x03]));
+  return bloecke;
+}
+
+function statusAus(dv) {
+  if (dv.byteLength < 14) return null;
+  const naechster = dv.getUint16(8, true), sync = dv.getUint32(10, true);
+  return {
+    batterieMv: dv.getUint16(0, true),
+    firmware: `${dv.getUint8(2)}.${dv.getUint8(3)}`,
+    zustand: dv.getUint8(4), flags: dv.getUint8(5), termine: dv.getUint16(6, true),
+    naechster: naechster === 0xFFFF ? null : naechster,
+    letzterSync: sync ? sync * 1000 : null,
+    typen: dv.byteLength >= 16 ? dv.getUint8(14) : null,
+  };
+}
+
+// ---------- Gespeicherte Daten ----------
+const SPEICHER = 'muellwuerfel-web';
+const daten = (() => {
+  const std = {
+    einst: {
+      farben: Object.fromEntries(TYPEN.map(t => [t.key, t.farbe])),
+      woerter: Object.fromEntries(TYPEN.map(t => [t.key, t.woerter.slice()])),
+      helligkeit: 100, vorankBeginn: 16 * 60, vorankEnde: 23 * 60, abholBeginn: 5 * 60, abholEnde: 12 * 60,
+      vorausTage: 365,
+    },
+    ereignisse: [], // {tag, titel} aus der Kalenderdatei
+    quelle: null, geladen: null,
+    wuerfel: [],    // {id, name, typen:[index], status, letzterSync, fehler}
+  };
+  try { // localStorage kann fehlen (privater Modus) – dann ohne Speichern weiter
+    const j = JSON.parse(localStorage.getItem(SPEICHER) || 'null');
+    if (j) return { ...std, ...j, einst: { ...std.einst, ...j.einst } };
+  } catch (e) { /* defekte Daten: neu beginnen */ }
+  return std;
+})();
+const speichern = () => {
+  try { localStorage.setItem(SPEICHER, JSON.stringify(daten)); }
+  catch (e) { melden('Speichern nicht möglich (privater Modus?): Daten gehen beim Schließen verloren', 6000); }
+};
+
+// ---------- Kalenderdatei (ICS) ----------
+function icsZeilen(text) {
+  // Zeilen entfalten (RFC 5545: Fortsetzung beginnt mit Leerzeichen oder Tab)
+  return text.replace(/\r\n[ \t]/g, '').replace(/\n[ \t]/g, '').split(/\r?\n/);
+}
+function icsWert(z) { const i = z.indexOf(':'); return i < 0 ? '' : z.slice(i + 1); }
+function icsText(v) { return v.replace(/\\n/gi, ' ').replace(/\\([,;\\])/g, '$1'); }
+function icsTag(zeile) {
+  const v = icsWert(zeile).trim();
+  const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?/.exec(v);
+  if (!m) return null;
+  if (m[4] && m[7]) { // UTC-Zeit: auf den lokalen Tag umrechnen
+    const d = new Date(Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]));
+    return tagNummer(d.getFullYear(), d.getMonth() + 1, d.getDate());
+  }
+  return tagNummer(+m[1], +m[2], +m[3]);
+}
+
+function icsLesen(text) {
+  const zeilen = icsZeilen(text), ereignisse = [];
+  let e = null;
+  const bis = heuteTag() + daten.einst.vorausTage, ab = heuteTag();
+  for (const z of zeilen) {
+    if (z === 'BEGIN:VEVENT') { e = { titel: '', text: '', tag: null, rrule: null, ex: [] }; continue; }
+    if (!e) continue;
+    if (z === 'END:VEVENT') {
+      if (e.tag !== null) {
+        const tage = e.rrule ? wiederholungen(e.tag, e.rrule, bis) : [e.tag];
+        for (const t of tage) if (t >= ab && t <= bis && !e.ex.includes(t)) ereignisse.push({ tag: t, titel: e.titel, text: e.text });
+      }
+      e = null; continue;
+    }
+    const name = z.split(/[;:]/)[0].toUpperCase();
+    if (name === 'SUMMARY') e.titel = icsText(icsWert(z));
+    else if (name === 'DESCRIPTION') e.text = icsText(icsWert(z));
+    else if (name === 'DTSTART') e.tag = icsTag(z);
+    else if (name === 'RRULE') e.rrule = icsWert(z);
+    else if (name === 'EXDATE') icsWert(z).split(',').forEach(v => { const t = icsTag(':' + v); if (t !== null) e.ex.push(t); });
+  }
+  ereignisse.sort((a, b) => a.tag - b.tag);
+  return ereignisse;
+}
+
+// Einfache Wiederholungen (taeglich, woechentlich, monatlich am selben Tag)
+function wiederholungen(start, regel, bis) {
+  const r = Object.fromEntries(regel.split(';').map(p => p.split('=')));
+  const intervall = +(r.INTERVAL || 1), anzahl = r.COUNT ? +r.COUNT : Infinity;
+  const ende = r.UNTIL ? Math.min(bis, icsTag(':' + r.UNTIL)) : bis;
+  const tage = [];
+  if (r.FREQ === 'DAILY' || r.FREQ === 'WEEKLY') {
+    const schritt = intervall * (r.FREQ === 'WEEKLY' ? 7 : 1);
+    for (let t = start, n = 0; t <= ende && n < anzahl; t += schritt, n++) tage.push(t);
+  } else if (r.FREQ === 'MONTHLY') {
+    const d0 = datumAusTag(start);
+    for (let n = 0; n < anzahl; n++) {
+      const d = new Date(Date.UTC(d0.getUTCFullYear(), d0.getUTCMonth() + n * intervall, d0.getUTCDate()));
+      const t = Math.round(d / 86400000 - BASIS_2020);
+      if (t > ende) break;
+      if (d.getUTCDate() === d0.getUTCDate()) tage.push(t);
+    }
+  } else {
+    tage.push(start);
+  }
+  return tage;
+}
+
+// Ereignisse per Stichwort den Tonnen zuordnen: Tag -> Typen-Bitmaske
+function zuordnung() {
+  const ergebnis = {};
+  for (const e of daten.ereignisse) {
+    const titel = (e.titel + ' ' + (e.text || '')).toLowerCase();
+    TYPEN.forEach((t, i) => {
+      if (daten.einst.woerter[t.key].some(w => w && titel.includes(w.toLowerCase()))) ergebnis[e.tag] = (ergebnis[e.tag] || 0) | (1 << i);
+    });
+  }
+  return ergebnis;
+}
+
+function termineFuer(w) {
+  const alle = zuordnung(), maske = w.typen.reduce((m, i) => m | (1 << i), 0), ergebnis = {};
+  for (const [tag, typen] of Object.entries(alle)) if (typen & maske) ergebnis[tag] = typen & maske;
+  return ergebnis;
+}
+
+function termineGeladen(text, quelle) {
+  const e = icsLesen(text);
+  if (!e.length) throw new Error('In der Datei wurden keine künftigen Termine gefunden.');
+  daten.ereignisse = e; daten.quelle = quelle; daten.geladen = Date.now();
+  speichern(); zeichnen();
+  const zugeordnet = Object.keys(zuordnung()).length;
+  melden(`${e.length} Termine geladen, ${zugeordnet} Abfuhrtage einer Tonne zugeordnet`);
+}
+
+// ---------- Bluetooth ----------
+const btDa = !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
+
+async function geraetWaehlen() {
+  return navigator.bluetooth.requestDevice({
+    filters: [{ namePrefix: 'Muellwuerfel' }, { services: [UUID.dienst] }],
+    optionalServices: [UUID.dienst],
+  });
+}
+
+// Bekanntes Geraet ohne Auswahlliste holen (nur wo der Browser getDevices kann)
+async function geraetFinden(w) {
+  if (navigator.bluetooth.getDevices) {
+    try {
+      const g = (await navigator.bluetooth.getDevices()).find(d => d.id === w.id);
+      if (g) return g;
+    } catch (e) { /* nicht unterstuetzt */ }
+  }
+  const g = await geraetWaehlen();
+  if (g.id !== w.id && g.name !== w.name) {
+    if (!confirm(`Gewählt: ${g.name || 'unbekannt'}. Gespeichert ist ${w.name}. Trotzdem diesen Würfel verwenden?`)) throw new Error('Abgebrochen');
+    w.id = g.id; w.name = g.name || w.name;
+  }
+  return g;
+}
+
+async function verbinden(geraet) {
+  const server = await geraet.gatt.connect();
+  const dienst = await server.getPrimaryService(UUID.dienst);
+  const m = {};
+  for (const [k, u] of Object.entries(UUID)) if (k !== 'dienst') m[k] = await dienst.getCharacteristic(u);
+  const schreiben = (c, b) => c.writeValueWithResponse ? c.writeValueWithResponse(b) : c.writeValue(b);
+  return {
+    zeit: () => schreiben(m.zeit, zeitBytes()),
+    konfig: maske => schreiben(m.konfig, konfigBytes(maske)),
+    termine: async t => { for (const b of termineBloecke(t, 20)) await schreiben(m.termine, b); },
+    status: async () => statusAus(await m.status.readValue()),
+    befehl: b => schreiben(m.befehl, new Uint8Array(b)),
+    trennen: () => { try { geraet.gatt.disconnect(); } catch (e) { /* schon getrennt */ } },
+  };
+}
+
+async function abgleichen(w, geraet) {
+  w.fehler = null;
+  const v = await verbinden(geraet || await geraetFinden(w));
+  try {
+    // Der erste verschluesselte Zugriff loest beim neuen Wuerfel das Koppeln aus
+    await v.zeit();
+    await v.konfig(w.typen.reduce((m, i) => m | (1 << i), 0));
+    await v.termine(termineFuer(w));
+    w.status = await v.status();
+    w.letzterSync = Date.now();
+  } finally {
+    v.trennen();
+  }
+}
+
+async function befehl(w, b) {
+  const v = await verbinden(await geraetFinden(w));
+  try { await v.befehl(b); } finally { v.trennen(); }
+}
+
+// ---------- Oberflaeche ----------
+function melden(text, ms = 3500) {
+  const m = document.getElementById('meldung');
+  m.textContent = text; m.style.display = 'block';
+  clearTimeout(melden.t); melden.t = setTimeout(() => m.style.display = 'none', ms);
+}
+const fehlerText = e => (e && e.name === 'NotFoundError') ? 'Kein Würfel gewählt' : (e && e.message) || String(e);
+const minText = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+const textMin = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const punkte = typen => typen.map(i => `<span class="punkt" style="background:${daten.einst.farben[TYPEN[i].key]}"></span>`).join('');
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+async function mitWarten(knopf, arbeit) {
+  const alt = knopf.textContent;
+  knopf.disabled = true; knopf.textContent = '…';
+  try { await arbeit(); } finally { knopf.disabled = false; knopf.textContent = alt; zeichnen(); }
+}
+
+function zeichnen() {
+  document.getElementById('keinBt').hidden = btDa;
+  document.getElementById('hinzu').disabled = !btDa;
+
+  // Termine
+  const info = document.getElementById('termineInfo');
+  const zu = zuordnung(), tage = Object.keys(zu).map(Number).sort((a, b) => a - b);
+  if (daten.ereignisse.length) {
+    const jeTyp = TYPEN.map((t, i) => `${t.name}: ${tage.filter(d => zu[d] & (1 << i)).length}`).join(' · ');
+    const letzter = tage.length ? datumText(tage[tage.length - 1]) : '–';
+    info.innerHTML = `${esc(daten.quelle || 'Kalenderdatei')}, geladen ${new Date(daten.geladen).toLocaleDateString('de-DE')}<br>${jeTyp}<br>Termine bis ${letzter}`;
+    if (tage.length && tage[tage.length - 1] < heuteTag() + 30) info.innerHTML += '<br><span class="fehler">Die Termine reichen nicht mehr lange: neue Kalenderdatei laden.</span>';
+  }
+  document.getElementById('termineListe').innerHTML = tage.length
+    ? '<table>' + tage.map(d => `<tr><td>${datumText(d)}</td><td>${punkte(TYPEN.map((t, i) => i).filter(i => zu[d] & (1 << i)))}</td><td>${esc(daten.ereignisse.filter(e => e.tag === d).map(e => e.titel).join(', '))}</td></tr>`).join('') + '</table>'
+    : 'Keine Termine einer Tonne zugeordnet. Stichwörter in den Einstellungen prüfen.';
+
+  // Wuerfel
+  const liste = document.getElementById('wuerfelListe');
+  liste.innerHTML = daten.wuerfel.length ? '' : '<div class="klein">Noch keine Würfel.</div>';
+  daten.wuerfel.forEach((w, n) => {
+    const s = w.status, zeilen = [];
+    if (s) {
+      zeilen.push(s.naechster !== null ? `Nächste Abfuhr: ${datumText(s.naechster)}` : 'Keine Termine eingetragen');
+      zeilen.push(`${s.termine} Termine · Firmware ${s.firmware}` + (s.batterieMv ? ` · Batterie ${(s.batterieMv / 1000).toFixed(2)} V` : ''));
+      if (s.flags & FLAG.laufenAus) zeilen.push('Terminliste läuft bald aus');
+      if (s.flags & FLAG.batterie) zeilen.push('<span class="fehler">Batterie schwach</span>');
+    }
+    zeilen.push(w.letzterSync ? `Abgeglichen: ${new Date(w.letzterSync).toLocaleString('de-DE')}` : 'Noch nicht abgeglichen');
+    if (w.fehler) zeilen.push(`<span class="fehler">Fehler: ${esc(w.fehler)}</span>`);
+    const k = document.createElement('div');
+    k.className = 'karte';
+    k.innerHTML = `<div class="titel">${punkte(w.typen)} ${esc(w.typen.map(i => TYPEN[i].name).join(' · '))}</div>
+      <div class="klein">${esc(w.name)}<br>${zeilen.join('<br>')}</div>
+      <div class="zeile">
+        <button data-a="sync">Abgleichen</button>
+        <button class="zweit" data-a="test">Testleuchten</button>
+        <button class="zweit" data-a="tonnen">Tonnen</button>
+        <button class="gefahr" data-a="weg">Entfernen</button>
+      </div>`;
+    k.querySelector('[data-a=sync]').onclick = ev => mitWarten(ev.target, async () => {
+      if (!tage.length && !confirm('Es sind keine Termine geladen. Trotzdem abgleichen (Uhrzeit und Farben)?')) return;
+      try { await abgleichen(w); melden('Abgeglichen'); }
+      catch (e) { w.fehler = fehlerText(e); melden(w.fehler); }
+      speichern();
+    });
+    k.querySelector('[data-a=test]').onclick = ev => mitWarten(ev.target, async () => {
+      try { await befehl(w, [0x01]); melden('Würfel leuchtet seine Farben'); } catch (e) { melden(fehlerText(e)); }
+    });
+    k.querySelector('[data-a=tonnen]').onclick = async () => {
+      const typen = await tonnenWaehlen(w.typen);
+      if (typen) { w.typen = typen; speichern(); zeichnen(); melden('Gilt nach dem nächsten Abgleich'); }
+    };
+    k.querySelector('[data-a=weg]').onclick = () => {
+      if (!confirm('Würfel aus dieser Liste entfernen? Seine Termine bleiben auf dem Würfel.')) return;
+      daten.wuerfel.splice(n, 1); speichern(); zeichnen();
+    };
+    liste.appendChild(k);
+  });
+}
+
+function tonnenWaehlen(vorher) {
+  const dlg = document.getElementById('tonnenDialog');
+  document.getElementById('tonnenWahl').innerHTML = TYPEN.map((t, i) =>
+    `<label><input type="checkbox" value="${i}" ${vorher.includes(i) ? 'checked' : ''}> <span class="punkt" style="background:${daten.einst.farben[t.key]}"></span> ${t.name}</label>`).join('');
+  return new Promise(fertig => {
+    document.getElementById('tonnenOk').onclick = () => {
+      const typen = [...dlg.querySelectorAll('input:checked')].map(e => +e.value);
+      if (!typen.length) { melden('Mindestens eine Tonne wählen'); return; }
+      dlg.close(); fertig(typen);
+    };
+    document.getElementById('tonnenAbbruch').onclick = () => { dlg.close(); fertig(null); };
+    dlg.showModal();
+  });
+}
+
+function einstellungenZeichnen() {
+  const e = daten.einst, ziel = document.getElementById('einstellungen');
+  ziel.innerHTML = `
+    <h2 style="margin-top:12px">Tonnen</h2>
+    ${TYPEN.map(t => `<div class="karte">
+      <label><input type="color" data-farbe="${t.key}" value="${e.farben[t.key]}"> <b>${t.name}</b></label>
+      <label class="klein">Stichwörter im Kalendertitel (mit Komma getrennt)
+        <input type="text" data-woerter="${t.key}" value="${esc(e.woerter[t.key].join(', '))}"></label>
+    </div>`).join('')}
+    <h2>Leuchtzeiten</h2>
+    <label>Vorankündigung am Vortag von <input type="time" data-zeit="vorankBeginn" value="${minText(e.vorankBeginn)}"> bis <input type="time" data-zeit="vorankEnde" value="${minText(e.vorankEnde)}"></label>
+    <label>Abholtag von <input type="time" data-zeit="abholBeginn" value="${minText(e.abholBeginn)}"> bis <input type="time" data-zeit="abholEnde" value="${minText(e.abholEnde)}"></label>
+    <label>Helligkeit <input type="range" min="10" max="100" step="5" data-hell value="${e.helligkeit}"> <span id="hellWert">${e.helligkeit} %</span></label>
+    <div class="zeile"><button class="zweit" id="standard">Standardwerte</button></div>
+    <div class="klein">Änderungen gelangen beim nächsten Abgleich auf die Würfel.</div>`;
+  ziel.querySelectorAll('[data-farbe]').forEach(i => i.onchange = () => { e.farben[i.dataset.farbe] = i.value; speichern(); zeichnen(); });
+  ziel.querySelectorAll('[data-woerter]').forEach(i => i.onchange = () => {
+    e.woerter[i.dataset.woerter] = i.value.split(',').map(s => s.trim()).filter(Boolean); speichern(); zeichnen();
+  });
+  ziel.querySelectorAll('[data-zeit]').forEach(i => i.onchange = () => { if (i.value) { e[i.dataset.zeit] = textMin(i.value); speichern(); } });
+  const hell = ziel.querySelector('[data-hell]');
+  hell.oninput = () => { e.helligkeit = +hell.value; document.getElementById('hellWert').textContent = hell.value + ' %'; };
+  hell.onchange = speichern;
+  ziel.querySelector('#standard').onclick = () => {
+    if (!confirm('Farben, Stichwörter und Zeiten auf die Standardwerte setzen?')) return;
+    TYPEN.forEach(t => { e.farben[t.key] = t.farbe; e.woerter[t.key] = t.woerter.slice(); });
+    Object.assign(e, { helligkeit: 100, vorankBeginn: 960, vorankEnde: 1380, abholBeginn: 300, abholEnde: 720 });
+    speichern(); einstellungenZeichnen(); zeichnen();
+  };
+}
+
+// ---------- Ereignisse ----------
+document.getElementById('icsDatei').onchange = async ev => {
+  const f = ev.target.files[0];
+  if (!f) return;
+  try { termineGeladen(await f.text(), f.name); } catch (e) { melden(fehlerText(e), 6000); }
+  ev.target.value = '';
+};
+document.getElementById('urlLaden').onclick = ev => mitWarten(ev.target, async () => {
+  const url = document.getElementById('icsUrl').value.trim();
+  if (!url) return;
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`Fehler ${r.status}`);
+    termineGeladen(await r.text(), new URL(url).hostname);
+  } catch (e) {
+    melden('Laden nicht möglich (der Entsorger erlaubt es vermutlich nicht). Bitte die .ics-Datei herunterladen und oben auswählen.', 8000);
+  }
+});
+document.getElementById('hinzu').onclick = ev => mitWarten(ev.target, async () => {
+  const typen = await tonnenWaehlen([]);
+  if (!typen) return;
+  let geraet;
+  try { geraet = await geraetWaehlen(); } catch (e) { melden(fehlerText(e)); return; }
+  let w = daten.wuerfel.find(x => x.id === geraet.id);
+  if (!w) { w = { id: geraet.id, name: geraet.name || 'Müllwürfel', typen, status: null, letzterSync: null, fehler: null }; daten.wuerfel.push(w); }
+  else w.typen = typen;
+  speichern(); zeichnen();
+  try { await abgleichen(w, geraet); melden('Würfel gekoppelt und abgeglichen'); }
+  catch (e) { w.fehler = fehlerText(e) + ' – Würfel im Sync-Modus? (Deckel 3 s drücken)'; melden(w.fehler, 6000); }
+  speichern();
+});
+
+einstellungenZeichnen();
+zeichnen();
+</script>
+</body>
+</html>
