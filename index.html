@@ -35,6 +35,26 @@
   .warn { background:#fff8e1; border:1px solid #ffe082; border-radius:10px; padding:10px; }
   dialog { border:0; border-radius:12px; max-width:420px; width:92%; }
 </style>
+<script>
+// Fehleranzeige, die vor allem anderen laeuft: zeigt auch Fehler, an denen das
+// Hauptskript schon beim Laden scheitert (sonst bleibt die Seite stumm).
+(function () {
+  function zeige(text) {
+    var d = document.getElementById('diagFehler');
+    if (!d) { d = document.createElement('div'); d.id = 'diagFehler';
+      d.style.cssText = 'background:#fbe9e9;color:#c62828;padding:10px;margin:8px;border-radius:8px;font:14px sans-serif;white-space:pre-wrap';
+      (document.body || document.documentElement).insertBefore(d, (document.body || document.documentElement).firstChild); }
+    d.textContent += text + '\n';
+  }
+  window.__zeigeFehler = zeige;
+  window.addEventListener('error', function (ev) {
+    zeige('Fehler: ' + (ev.message || 'unbekannt') + (ev.lineno ? ' (Zeile ' + ev.lineno + ')' : ''));
+  });
+  window.addEventListener('unhandledrejection', function (ev) {
+    var r = ev.reason; zeige('Fehler: ' + ((r && (r.message || r.name)) || String(r)));
+  });
+})();
+</script>
 </head>
 <body>
 <header><h1>Müllwürfel</h1></header>
@@ -79,6 +99,7 @@
   </section>
 
   <p class="klein">Die Daten bleiben nur in diesem Browser auf diesem Gerät gespeichert.</p>
+  <p class="klein" id="diagInfo">Stand 25.12.2026 · Skript nicht gestartet</p>
 </main>
 
 <dialog id="tonnenDialog">
@@ -289,7 +310,7 @@ function termineGeladen(text, quelle) {
 }
 
 // ---------- Bluetooth ----------
-const btDa = !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
+const btDaJetzt = () => !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
 
 async function geraetWaehlen() {
   return navigator.bluetooth.requestDevice({
@@ -371,8 +392,10 @@ async function mitWarten(knopf, arbeit) {
 }
 
 function zeichnen() {
-  document.getElementById('keinBt').hidden = btDa;
-  document.getElementById('hinzu').disabled = !btDa;
+  const bt = btDaJetzt();
+  document.getElementById('keinBt').hidden = bt;
+  document.getElementById('hinzu').disabled = !bt;
+  document.getElementById('diagInfo').textContent = 'Stand 25.12.2026 · Skript läuft · Bluetooth ' + (bt ? 'verfügbar' : 'nicht verfügbar');
 
   // Termine
   const info = document.getElementById('termineInfo');
@@ -517,12 +540,9 @@ document.getElementById('hinzu').onclick = ev => mitWarten(ev.target, async () =
   speichern();
 });
 
-// Unerwartete Fehler sichtbar machen statt sie still zu verschlucken
-window.addEventListener('unhandledrejection', ev => melden('Fehler: ' + fehlerText(ev.reason), 8000));
-window.addEventListener('error', ev => melden('Fehler: ' + (ev.message || 'unbekannt'), 8000));
-
-einstellungenZeichnen();
-zeichnen();
+try { einstellungenZeichnen(); } catch (e) { window.__zeigeFehler('Fehler in den Einstellungen: ' + fehlerText(e)); }
+try { zeichnen(); } catch (e) { window.__zeigeFehler('Fehler beim Anzeigen: ' + fehlerText(e)); }
+setTimeout(() => { try { zeichnen(); } catch (e) { /* oben schon gemeldet */ } }, 1500);
 </script>
 </body>
 </html>
