@@ -365,7 +365,9 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 async function mitWarten(knopf, arbeit) {
   const alt = knopf.textContent;
   knopf.disabled = true; knopf.textContent = '…';
-  try { await arbeit(); } finally { knopf.disabled = false; knopf.textContent = alt; zeichnen(); }
+  try { await arbeit(); }
+  catch (e) { melden('Fehler: ' + fehlerText(e), 8000); }
+  finally { knopf.disabled = false; knopf.textContent = alt; zeichnen(); }
 }
 
 function zeichnen() {
@@ -429,6 +431,10 @@ function zeichnen() {
   });
 }
 
+function schliessen(dlg) {
+  if (typeof dlg.close === 'function') dlg.close(); else dlg.removeAttribute('open');
+}
+
 function tonnenWaehlen(vorher) {
   const dlg = document.getElementById('tonnenDialog');
   document.getElementById('tonnenWahl').innerHTML = TYPEN.map((t, i) =>
@@ -437,10 +443,12 @@ function tonnenWaehlen(vorher) {
     document.getElementById('tonnenOk').onclick = () => {
       const typen = [...dlg.querySelectorAll('input:checked')].map(e => +e.value);
       if (!typen.length) { melden('Mindestens eine Tonne wählen'); return; }
-      dlg.close(); fertig(typen);
+      schliessen(dlg); fertig(typen);
     };
-    document.getElementById('tonnenAbbruch').onclick = () => { dlg.close(); fertig(null); };
-    dlg.showModal();
+    document.getElementById('tonnenAbbruch').onclick = () => { schliessen(dlg); fertig(null); };
+    // Fallback fuer Browser ohne showModal (aeltere iOS-WebViews)
+    if (typeof dlg.showModal === 'function') dlg.showModal();
+    else dlg.setAttribute('open', '');
   });
 }
 
@@ -494,10 +502,12 @@ document.getElementById('urlLaden').onclick = ev => mitWarten(ev.target, async (
   }
 });
 document.getElementById('hinzu').onclick = ev => mitWarten(ev.target, async () => {
-  const typen = await tonnenWaehlen([]);
-  if (!typen) return;
+  // Geraetesuche zuerst, direkt beim Antippen: Bluefy (iOS) laesst requestDevice
+  // nur unmittelbar nach einem Tipp zu, nicht nach einem Zwischenfenster.
   let geraet;
-  try { geraet = await geraetWaehlen(); } catch (e) { melden(fehlerText(e)); return; }
+  try { geraet = await geraetWaehlen(); } catch (e) { melden(fehlerText(e), 6000); return; }
+  const typen = await tonnenWaehlen(daten.wuerfel.find(x => x.id === geraet.id)?.typen || []);
+  if (!typen) return;
   let w = daten.wuerfel.find(x => x.id === geraet.id);
   if (!w) { w = { id: geraet.id, name: geraet.name || 'Müllwürfel', typen, status: null, letzterSync: null, fehler: null }; daten.wuerfel.push(w); }
   else w.typen = typen;
@@ -506,6 +516,10 @@ document.getElementById('hinzu').onclick = ev => mitWarten(ev.target, async () =
   catch (e) { w.fehler = fehlerText(e) + ' – Würfel im Sync-Modus? (Deckel 3 s drücken)'; melden(w.fehler, 6000); }
   speichern();
 });
+
+// Unerwartete Fehler sichtbar machen statt sie still zu verschlucken
+window.addEventListener('unhandledrejection', ev => melden('Fehler: ' + fehlerText(ev.reason), 8000));
+window.addEventListener('error', ev => melden('Fehler: ' + (ev.message || 'unbekannt'), 8000));
 
 einstellungenZeichnen();
 zeichnen();
